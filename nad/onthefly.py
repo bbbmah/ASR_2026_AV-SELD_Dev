@@ -167,6 +167,36 @@ class RecordingBank:
         raise RuntimeError('조건에 맞는 창을 찾지 못했습니다')
 
 
+class SynthBank(RecordingBank):
+    """합성 녹음(colab_synth.ipynb 출력, STARSS23 과 같은 형식: {synth_dir}/foa_dev/*/*.wav, metadata_dev/*/*.csv)을 메모리에 올린다.
+    창 뽑기, 궤적, FOA->스테레오, 라벨 변환, 거르기는 RecordingBank(생성기 함수)를 그대로 쓴다. 방 거르기와 영상 거르기는 없다.
+    G 는 실제 녹음 묶음의 생성기 모듈을 그대로 받는다(생성기 RAW 경로를 바꾸지 않게)."""
+    def __init__(self, cfg, G, log=print):
+        self.cfg, self.G = cfg, G
+        sd = cfg['synth_dir']
+        recs = [r for r in scan_raw(sd, has_video=set()) if r['audio_frames'] >= CLIP_FRAMES]
+        if not recs:
+            raise SystemExit(f'[중단] 합성 녹음이 없습니다: {sd}/foa_dev, {sd}/metadata_dev')
+        self.recs, self.foa, self.labs, self.lab_cum = [], [], [], []
+        for r in recs:
+            x, sr = sf.read(r['wav'], dtype='int16' if r['subtype'] == 'PCM_16' else 'float32', always_2d=True)
+            assert sr == G.SR and x.shape[1] == 4, f"{r['wav']}: {sr}Hz {x.shape[1]}채널 (24kHz FOA 4채널이어야 함)"
+            lab = G.load_labels(r['csv'])
+            L = r['audio_frames']
+            lf = np.zeros(L, np.int32)
+            fr = lab.frame.values
+            lf[np.unique(fr[fr < L])] = 1
+            self.recs.append(r)
+            self.foa.append(np.ascontiguousarray(x.T))
+            self.labs.append(lab)
+            self.lab_cum.append(np.concatenate([[0], np.cumsum(lf)]))
+        w = np.array([r['audio_frames'] for r in self.recs], float)
+        self.weights = w / w.sum()
+        self.index = {r['name']: i for i, r in enumerate(self.recs)}
+        gb = sum(f.nbytes for f in self.foa) / 2 ** 30
+        log(f'[합성] 녹음 {len(self.recs)}개, {sum(r["audio_frames"] for r in self.recs) / 36000:.2f}시간, FOA 메모리 {gb:.2f}GB ({sd})')
+
+
 # ====================================================================== 필수 확인 1회: 생성기 출력과 일치
 def check_match(cfg, n_clips=2, log=print):
     """main20 train 클립과 같은 녹음, 같은 구간, 같은 궤적으로 즉석 변환해 생성기 출력과 비교한다.

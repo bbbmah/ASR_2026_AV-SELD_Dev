@@ -24,6 +24,11 @@ N_ELEM = 5        # 활성, sinθ, 앞/뒤, log 거리, onscreen
 E_ACT, E_SIN, E_FB, E_DIST, E_ON = range(5)
 
 
+def _on(v):
+    """제거 실험 스위치: 비어 있으면(None, '') 켜짐, 그 밖에는 bool 값"""
+    return v is None or (isinstance(v, str) and v.strip() == '') or bool(v)
+
+
 class PosEnc(nn.Module):
     def __init__(self, d, max_len=2000):
         super().__init__()
@@ -133,11 +138,14 @@ class VisualTokens(nn.Module):
         self.proj = nn.Linear(vdim, d)
         self.az = nn.Linear(2, d)
         self.ln = nn.LayerNorm(d)
+        self.use_az = True                                             # 제거 실험: False 면 열 방위각 임베딩을 더하지 않음
 
     def standardize(self, v):
         return (v.float() - self.vis_mean) / self.vis_std
 
     def tokens(self, z):
+        if not self.use_az:
+            return self.ln(self.proj(z))
         pos = torch.stack([torch.sin(self.col_az), torch.cos(self.col_az)], -1)       # (24, 2)
         return self.ln(self.proj(z) + self.az(pos))
 
@@ -211,10 +219,18 @@ class NADModel(nn.Module):
         w1v = cfg.get('loss_version', 'v0') == 'w1' and cfg.get('stage') == 2
         self.col_drop = float(cfg.get('col_drop', 0.0)) if w1v else 0.0
         self.d_noise = float(cfg.get('d_noise', 0.0)) if w1v else 0.0
+        # 제거 실험 스위치 (비어 있으면 켜짐). 모듈은 그대로 만들어 두고(체크포인트 형태 유지) 계산에서만 뺀다
+        self.use_clap, self.use_div, self.temporal_pe = (_on(cfg.get(k)) for k in ('use_clap', 'use_div', 'temporal_pe'))
+        self.use_rot, self.use_lca = _on(cfg.get('use_rot')), _on(cfg.get('use_lca'))
+        self.vis.use_az = _on(cfg.get('col_az'))
 
     def acoustic(self, stereo, clap):
         x = self.feat(stereo)                                                  # (B, 7, 1601, 64) 정규화됨
+        if not self.use_div:                                                   # ΔIV(마지막 채널) = 0
+            x = torch.cat([x[:, :-1], torch.zeros_like(x[:, -1:])], dim=1)
         sp = self.spatial(x)                                                   # (B, 200, d)
+        if not self.use_clap:                                                  # (B), CMC 없이 공간 토큰 그대로
+            return sp
         se = self.sem_pe(self.sem_proj(clap.float()))                          # (B, 200, d)
         return self.cmc(sp, se)
 
@@ -236,11 +252,16 @@ class NADModel(nn.Module):
             if self.training and self.d_noise > 0:                             # 표준화 특징의 표준편차는 1 이므로 노이즈 σ = d_noise
                 n = torch.randn_like(z) * self.d_noise
                 zr = z + (n if vkeep is None else n * vkeep.to(z.dtype)[:, None, None, None])
-            dpsi, rf = self.rot(zr)
-            a = self.lca(a, vt)
+            if self.use_rot:
+                dpsi, rf = self.rot(zr)
+            else:                                                              # 제거 실험: (D) 없음 -> 회전 특징 0, Δψ 없음
+                rf = a.new_zeros(B, T, self.rot_dim)
+            if self.use_lca:
+                a = self.lca(a, vt)
         else:
             rf = a.new_zeros(B, T, self.rot_dim)
-        x = self.t_drop(self.t_pe(self.fuse(torch.cat([a, rf], -1))))
+        x = self.fuse(torch.cat([a, rf], -1))
+        x = self.t_drop(self.t_pe(x) if self.temporal_pe else x)
         for l in self.temporal:
             x = l(x)
         out = self.head(x).view(B, T, TRACKS, N_ELEM, NB_CLASSES)

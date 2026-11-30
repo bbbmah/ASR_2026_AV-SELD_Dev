@@ -18,6 +18,8 @@ train_stages: "0,1"            # prerender 학습 데이터: 0 = main20 train(29
 flip_prob: 0.5                 # 좌우 반전 확률 (음향 L/R 교환, θ -> -θ, Δψ -> -Δψ). N2 에서는 반전 영상 캐시가 있는 클립만
 otf_include_no_video: false    # true 면 영상이 없는 녹음(room21 mix001~012)도 즉석 변환에 쓴다. 기본은 생성기와 같이 제외
 otf_clap_hop_s: 0.5            # 즉석 변환용 CLAP 을 녹음 단위로 몇 초 간격으로 뽑을지
+synth_dir:                     # 합성 데이터 폴더(foa_dev/, metadata_dev/, clap_rec.pt; colab_synth.ipynb 출력). 1단계 즉석 변환 학습에만 쓴다
+synth_ratio:                   # 배치 안 합성 샘플 비율(0~1). 비우거나 0 이면 기존과 같다. 0 보다 크면 실행 이름 뒤에 _syn<비율> 이 붙는다
 
 # ---------------- 학습 ----------------
 batch_size: 32
@@ -70,6 +72,14 @@ conv_kernel: 15                # Conformer 깊이별 합성곱 커널(프레임 
 dropout: 0.1
 rot_dim: 32                    # (D) 회전 특징 차원
 av_window: 2                   # (E-1) 음향 프레임 t 가 영상 t-k ~ t+k 만 본다
+# 제거 실험(ablation) 스위치. 비우면 켜짐(기존과 같음, 기존 config_used.yaml 과 비교도 그대로). false 로 끈다
+use_clap:                      # false: (B) CLAP 의미 경로와 CMC 를 건너뛴다 (음향 토큰 = (A) 공간 토큰). CLAP 캐시는 읽지만 쓰지 않음
+use_div:                       # false: (A) 입력의 ΔIV 채널을 0 으로 (정규화 뒤). 줄기 합성곱에 편향이 없어 채널을 뺀 것과 같다
+temporal_pe:                   # false: (E-2) 시간 Conformer 앞의 위치 인코딩을 뺀다 ((E-2) 전체를 빼려면 temporal_layers=0)
+use_rot:                       # false: (D) 회전 추정 헤드를 뺀다 (회전 특징 0, Δψ 예측 없음 -> ⑥ 손실도 없음). ⑥ 손실만 끄려면 loss_rot=false
+use_lca:                       # false: (E-1) 국소 교차 어텐션을 뺀다 (영상은 (D) 회전 특징으로만 들어감)
+col_az:                        # false: (C) 열 토큰에 열 방위각 (sinθ, cosθ) 임베딩을 더하지 않는다
+on_soft:                       # false: 2단계 W1 의 onscreen 정답을 소프트 라벨(τ) 대신 하드 라벨(0/1)로
 
 # ---------------- 음향 특징 (NTU 와 같은 계산) ----------------
 sr: 24000

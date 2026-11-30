@@ -49,6 +49,12 @@ def _blank(v):
     return v is None or (isinstance(v, str) and v.strip() == '')
 
 
+def synth_ratio(cfg):
+    """배치 안 합성 샘플 비율. 비어 있으면 0 (설정에 값을 새로 쓰지 않아 기존 config_used.yaml 과 비교가 그대로다)"""
+    v = cfg.get('synth_ratio')
+    return 0.0 if _blank(v) else float(v)
+
+
 def parse_sets(sets):
     out = {}
     for item in sets or []:
@@ -88,6 +94,14 @@ def load_config(preset=None, sets=None, base_yaml=BASE_YAML):
         raise ValueError("data_source 는 prerender | onthefly")
     if cfg['stage'] == 2 and cfg['data_source'] != 'prerender':
         raise ValueError("2단계(N2)는 미리 렌더링한 데이터(영상 특징 캐시)로만 학습한다")
+    sr_ = synth_ratio(cfg)
+    if sr_ > 0:
+        if not sr_ <= 1:
+            raise ValueError("synth_ratio 는 0~1")
+        if _blank(cfg['synth_dir']):
+            raise ValueError("synth_ratio > 0 이면 synth_dir 를 지정하세요")
+        if cfg['stage'] != 1 or cfg['data_source'] != 'onthefly':
+            raise ValueError("합성 데이터(synth_ratio > 0)는 1단계 즉석 변환(data_source=onthefly) 학습에만 쓴다")
     cfg['train_stages'] = sorted({int(x) for x in str(cfg['train_stages']).replace(' ', '').split(',') if x != ''})
 
     if _blank(cfg['drive_root']):
@@ -98,7 +112,8 @@ def load_config(preset=None, sets=None, base_yaml=BASE_YAML):
     cfg['out_root'] = cfg['out_root'] if not _blank(cfg['out_root']) else os.path.join(cfg['nad_dir'], 'runs')
     cfg['cache_root'] = cfg['cache_root'] if not _blank(cfg['cache_root']) else os.path.join(cfg['nad_dir'], 'cache')
     data = 'S' + ''.join(str(s) for s in cfg['train_stages']) if cfg['data_source'] == 'prerender' else 'otf'
-    cfg['run_name'] = f"nad_{cfg['preset']}_{data}_s{cfg['seed']}" + (f"_{cfg['run_tag']}" if not _blank(cfg['run_tag']) else '')
+    cfg['run_name'] = f"nad_{cfg['preset']}_{data}_s{cfg['seed']}" + (f"_syn{sr_:g}" if sr_ > 0 else '') + \
+        (f"_{cfg['run_tag']}" if not _blank(cfg['run_tag']) else '')        # 합성을 쓰면 기존 실행 폴더와 이름이 겹치지 않게
     cfg['run_dir'] = os.path.join(cfg['out_root'], cfg['run_name'])
     if not os.path.isabs(cfg['owl_prompts']):
         cfg['owl_prompts'] = os.path.join(cfg['nad_dir'], cfg['owl_prompts'])

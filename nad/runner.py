@@ -125,8 +125,23 @@ def make_train_ds(cfg, log):
     from .data import PreTrainDataset, OTFTrainDataset
     n = cfg['steps_per_epoch'] * cfg['batch_size']
     if cfg['data_source'] == 'onthefly':
-        from .onthefly import RecordingBank
-        return OTFTrainDataset(cfg, n, RecordingBank(cfg, log), make_clap(cfg, ['rec']))
+        from .onthefly import RecordingBank, SynthBank
+        from .config import synth_ratio
+        bank = RecordingBank(cfg, log)
+        r = synth_ratio(cfg)
+        if r <= 0:
+            return OTFTrainDataset(cfg, n, bank, make_clap(cfg, ['rec']))
+        synth = SynthBank(cfg, bank.G, log)                       # 합성 데이터는 1단계 즉석 변환 학습에만 (val 은 항상 실제 데이터)
+        sc = os.path.join(cfg['synth_dir'], 'clap_rec.pt')
+        if not os.path.exists(sc):
+            raise SystemExit(f'[중단] 합성 CLAP 캐시가 없습니다: {sc} (colab_synth.ipynb 내보내기 칸)')
+        synth_clap = torch.load(sc, weights_only=False)
+        miss = [x['name'] for x in synth.recs if x['name'] not in synth_clap]
+        if miss:
+            raise SystemExit(f'[중단] 합성 CLAP 캐시에 없는 녹음 {len(miss)}개 (예: {miss[:3]})')
+        ds = OTFTrainDataset(cfg, n, bank, make_clap(cfg, ['rec']), synth, synth_clap, r)
+        log(f'[합성] 배치 {cfg["batch_size"]}개 중 {ds.n_synth}개 합성 (synth_ratio {r:g})')
+        return ds
     keys = train_keys(cfg)
     return PreTrainDataset(cfg, n, keys, make_clap(cfg, keys), make_video(cfg, keys, log))
 
@@ -302,6 +317,16 @@ def stage_train(cfg):
         log(f'W1 설정: 손실 w1, EMA {cfg["ema_decay"]}, 클리핑 {cfg["grad_clip"]}' +
             (f', 영상 드롭 {cfg["video_drop"]}, 열 드롭 {cfg["col_drop"]}, (D) 노이즈 {cfg["d_noise"]}, '
              f'onscreen 가중치 {cfg["w_on_start"]}->{cfg["w_on_end"]} ({cfg["w_on_ramp_steps"]:g}갱신)' if cfg['stage'] == 2 else ''))
+    else:
+        log(f'손실 {cfg["loss_version"]}, EMA {cfg["ema_decay"]}, 클리핑 {cfg["grad_clip"]}')
+    from .model import _on
+    off = [n for n, on in (('(B) CLAP+CMC', model.use_clap), ('ΔIV', model.use_div), ('(E-2) 위치 인코딩', model.temporal_pe),
+                           ('(D) 회전 추정', model.use_rot), ('(E-1) 국소 교차 어텐션', model.use_lca), ('(C) 열 방위각', model.vis.use_az),
+                           ('소프트 onscreen(하드 라벨 사용)', _on(cfg.get('on_soft')))) if not on]
+    if cfg['stage'] == 2 and not cfg['loss_rot']:
+        off.append('⑥ Δψ 손실')
+    if off or cfg['temporal_layers'] == 0:
+        log(f'[제거 실험] 뺀 것: {off + (["(E-2) 시간 Conformer"] if cfg["temporal_layers"] == 0 else [])}')
     opt, sch = make_optimizer(model, cfg)
     use_scaler = cfg['amp'] and dev == 'cuda' and amp_dtype() == torch.float16
     scaler = torch.amp.GradScaler('cuda', enabled=use_scaler)

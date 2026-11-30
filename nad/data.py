@@ -65,7 +65,8 @@ class PreTrainDataset(TrainBase):
         from .prerender import load_audio, load_meta, load_onsoft
         self.items = []                                             # (key, 인덱스, 이름)
         self.audio, self.meta, self.onsoft = {}, {}, {}
-        use_soft = cfg.get('loss_version') == 'w1' and cfg['stage'] == 2 and cfg['loss_onscreen']
+        from .model import _on
+        use_soft = cfg.get('loss_version') == 'w1' and cfg['stage'] == 2 and cfg['loss_onscreen'] and _on(cfg.get('on_soft'))
         for k in keys:
             names, arr = load_audio(cfg, k)
             self.audio[k] = arr
@@ -101,21 +102,34 @@ class PreTrainDataset(TrainBase):
 
 
 class OTFTrainDataset(TrainBase):
-    """즉석 변환: 매번 원본 녹음에서 새 창과 새 궤적을 뽑는다."""
-    def __init__(self, cfg, length, bank, clap):
+    """즉석 변환: 매번 원본 녹음에서 새 창과 새 궤적을 뽑는다.
+    synth(SynthBank)와 synth_ratio > 0 이면 배치마다 앞쪽 round(synth_ratio × 배치) 개 항목을 합성 녹음에서 뽑는다
+    (학습 로더는 순서대로(shuffle 없음) 배치를 묶으므로 항목 i 의 배치 안 위치 = i % 배치). 합성 항목도 궤적, 변환, 반전이 같다.
+    synth_clap = 합성 녹음 CLAP 캐시({이름: dict(emb, centers)}, rec_train.pt 와 같은 형식)."""
+    def __init__(self, cfg, length, bank, clap, synth=None, synth_clap=None, synth_ratio=0.0):
         super().__init__(cfg, length)
         self.bank, self.clap = bank, clap
         self.flip_prob = float(cfg['flip_prob'])
+        self.synth, self.synth_clap = synth, synth_clap
+        self.n_synth = int(round(float(synth_ratio) * int(cfg['batch_size']))) if synth is not None else 0
+        self.bs = int(cfg['batch_size'])
 
     def __getitem__(self, i):
         rng = self.rng(i)
-        s = self.bank.sample(rng)
+        syn = self.n_synth > 0 and (int(i) % self.bs) < self.n_synth
+        bank = self.synth if syn else self.bank
+        s = bank.sample(rng)
         flip = rng.random() < self.flip_prob
         audio = s['stereo'].astype(np.float32)
         if flip:
             audio = audio[::-1].copy()
-        rec = self.bank.recs[s['rec']]['name']
-        clap = self.clap.by_rec(rec, s['start'])
+        rec = bank.recs[s['rec']]['name']
+        if syn:
+            from .semantic import interp_frames, frame_times
+            d = self.synth_clap[rec]
+            clap = interp_frames(d['emb'], d['centers'], frame_times(s['start']))
+        else:
+            clap = self.clap.by_rec(rec, s['start'])
         return dict(audio=torch.from_numpy(audio), clap=torch.from_numpy(clap), name=f'{rec}@{s["start"]}',
                     labels=events_to_adpit(pub_to_events(s['pub']), flip),
                     dpsi=torch.from_numpy(dpsi_from_psi(s['psi']) * (-1 if flip else 1)))

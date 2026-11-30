@@ -14,6 +14,7 @@
 | `nad/data.py`, `nad/runner.py` | 데이터셋, 학습(이어 하기)/평가/예측/채점 |
 | `colab_diag.ipynb`, `diag_run.py`, `nad/diag.py` | 1차 결과 진단(DIGNOSIS_1.md, 추론만) -> `diag/DIAG_01/` (W1: `--n2 N2w --diag W1_N2w`, 비교 쌍 `--n1a/--n1b/--n1_out`, 노트북 7절) |
 | `err_run.py`, `nad/errdiag.py` | 오라클 교체(앞/뒤, onscreen, 각도, 거리)와 오류 분해. 기존 예측 csv 만 읽음 -> `diag/ERR_01/` (colab_diag 8절) |
+| `colab_synth.ipynb`, `nad/synth_stats.py` | 합성 데이터(SpatialScaper + FSD50K + TAU-SRIR, FOA) 만들기와 데이터 통계 -> `synth/<이름>/data/` (학습 `--synth_dir`), 실제 통계 `diag/STATS_01/` |
 | `nad/w1check.py` | W1 구현 전 확인 2, 3번 (`nad_run.py w1_check --preset N2w`) |
 
 프리셋: `N1-pre`(1단계, main20 train+S1), `N1-otf`(1단계, 즉석 변환), `N2`(2단계 AV, `init_from`=1단계 실행 이름).
@@ -54,6 +55,30 @@
 - `grad_norms.csv` 의 act 는 w_act 를 곱한 값이다. 노트북 12번 설정 칸이 학습 전에 실제 N1w `config_used.yaml` 과 비교해 w_act 외 차이가 없음을 확인한다.
 
 - 2단계 `N2w-a5` (노트북 13절): N2w 와 `init_from`(= `nad_N1w-a5_otf_s1`), `w_act`=5 만 다르다. 후처리는 N2 postproc.json, 진단은 `diag/W1_N2w-a5/`.
+
+## 합성 데이터 (2026-11-29) — `colab_synth.ipynb`, 옵션 `--synth_dir`, `--synth_ratio` (= `--set synth_dir=`, `synth_ratio=`)
+- 1단계 즉석 변환 학습에만 쓴다(`synth_ratio > 0` 이면 다른 프리셋/데이터는 오류). val 은 항상 실제 데이터. 비우거나 0 이면 기존과 같다(로컬에서 항목 단위로 확인).
+- 배치(순서대로 묶음)의 앞쪽 round(비율 × 배치) 개 항목이 합성(`OTFTrainDataset`, 항목 i 의 배치 안 위치 = i % 배치). 나머지 항목은 비율 0 일 때와 같은 창이다.
+- 합성 녹음은 `SynthBank`(RecordingBank 와 같은 생성기 함수: 궤적, FOA->스테레오, 라벨 변환, 30프레임/피크 거르기)로 읽는다. CLAP 은 `{synth_dir}/clap_rec.pt`.
+- `synth_ratio > 0` 이면 실행 이름 뒤에 `_syn<비율>` 이 붙는다(기존 실행 폴더를 이어 쓰지 않게). 특징 정규화 통계(처음 40배치)에도 같은 비율로 합성이 들어간다.
+- 첫 학습(2026-11-30, `colab_nad.ipynb` 14절): `N1w-a5` + `synth_v1`, `synth_ratio` 0.25 -> `nad_N1w-a5_otf_s1_syn0.25`. 합성 data/ 는 `/content/synth/synth_v1/data` 로 복사해 읽는다. 설정 칸이 실제 N1w-a5 `config_used.yaml` 과 synth_dir·synth_ratio 외 차이가 없음을 확인한다.
+- synth_v1 표본 확인(2026-11-30): FOA 방향 검사는 실제 STARSS23 과 같은 수준(방위 오차 중앙값 30° 대 33°). 이벤트 크기가 클래스 무관 약 -28 dBFS 로 실제보다 큼(SNR_RANGE 2~25, 769/810 클립 피크 때문에 전체 감쇠).
+- synth_v2(2026-11-30): `colab_synth.ipynb` 1번 칸 `VERSION`. v1 대비 두 가지가 다름: SNR_RANGE (2,25) -> (-8,15), 박수(2) 가중치 0 -> 1.0.
+  클래스 확률이 바뀌어 클립 구성도 v1 과 다르다(같은 시드여도). 박수 클립은 보관본에 없어 첫 실행 때 FSD50K dev/eval 을 다시 받는다.
+  학습은 `colab_nad.ipynb` 14절 `SYN_NAME=synth_v2` -> `run_tag=v2` -> `nad_N1w-a5_otf_s1_syn0.25_v2` (v1 실행 이름은 그대로).
+- SpatialScaper 는 PyPI 에 없고 setup.py 가 Python 3.12 에서 안 돌아, 커밋을 고정해 경로로 import 한다. 배경 소음은 4채널로 직접 넣는다(이 커밋은 모노를 4채널에 복사).
+
+## 1단계 제거 실험 (2026-11-30) — `colab_nad.ipynb` 15절
+- 전체 모델 = N1w-a5 + synth_v2(0.25), 실행 이름 `nad_N1w-a5_otf_s1_syn0.25_<꼬리표>`. 하나씩 뺌: `use_clap=false`((B)+CMC), `use_div=false`(ΔIV),
+  `temporal_layers=0`((E-2) 전체), `temporal_pe=false`((E-2) 위치 인코딩), `ema_decay=0`, `loss_version=v0`(W1 손실 -> 기존 손실). 합성 없음은 기존 `nad_N1w-a5_otf_s1`.
+- 스위치(`use_clap`, `use_div`, `temporal_pe`)는 비우면 켜짐이라 기존 실행·설정 비교가 그대로다. 모듈은 만들어 두고 계산에서만 뺀다(체크포인트 형태 유지).
+  ΔIV 끄기는 정규화 뒤 채널을 0 으로 한다(줄기 합성곱 편향 없음 = 채널 제거와 같음). 로컬에서 스위치마다 순전파 출력이 바뀌는 것을 확인.
+- 15-2: 2단계 `nad_N2w-a5_S01_s1_v2` = 기존 N2w-a5 와 init_from(1단계 `..._syn0.25_v2` best EMA), run_tag 만 다름. 진단 `diag/W1_N2w-a5_v2/`.
+  준비 칸 `STAGE2` 를 켜면 train 미리 렌더링 캐시(약 17GB)도 처음에 만든다.
+- 15-3: 2단계 제거 실험 `nad_N2w-a5_S01_s1_v2-<꼬리표>` (모두 같은 1단계에서 시작). `use_rot=false`((D) 전체, 회전 특징 0·Δψ 없음), `loss_rot=false`(⑥ 만),
+  `use_lca=false`((E-1)), `av_window=0`, `col_az=false`((C) 열 방위각 임베딩), `video_drop/col_drop/d_noise=0`(W1 영상 정규화), `on_soft=false`(하드 onscreen).
+  snap 켜기/끄기와 영상 0 추론은 학습이 필요 없어 N2w 진단(15-2)에 맡긴다. 로컬에서 스위치마다 출력 또는 손실 항이 바뀌는 것을 확인.
+- `nad_run.py prepare_eval` = prepare_pre 의 val/test 만. 1단계 즉석 변환 학습은 train 미리 렌더링 캐시(약 17GB)를 쓰지 않는다.
 
 ## 사전학습 가중치 (출처)
 - LAION-CLAP: `laion/clap-htsat-unfused` (HuggingFace)

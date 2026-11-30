@@ -8,6 +8,7 @@ nad_run.py -- 새 모델(NAD)의 모든 단계를 이 파일 하나로 돌린다
   check_match   [필수 확인] 즉석 변환 결과가 생성기 출력(main20 train 클립)과 같은지
   pre_size      미리 렌더링 오디오 캐시 예상 용량 (만들기 전에 먼저 본다)
   prepare_pre   미리 렌더링한 데이터의 오디오 캐시(로컬)와 라벨 캐시(드라이브), val 정답 풀기
+  prepare_eval  prepare_pre 의 val/test 만 (1단계 즉석 변환 학습은 train 미리 렌더링 캐시가 필요 없다)
   check_feat    GPU 음향 특징이 NTU numpy 특징과 같은지 (val 클립 1개)
   oracle        정답 -> 새 출력 형식 -> 후처리 -> csv -> 베이스라인 채점이 정상인지
   w1_check      [W1, --preset N2w] 소프트 onscreen 캐시 + 일치율, θ 복원, α 형식 오라클, 정답 입력 손실 (MODEL_DEV_2.md 확인 2, 3)
@@ -32,8 +33,12 @@ def main(argv=None):
     ap.add_argument('stage')
     ap.add_argument('--preset', default=None)
     ap.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
+    ap.add_argument('--synth_dir', default=None, help='합성 데이터 폴더 (= --set synth_dir=...). 1단계 즉석 변환 학습에만')
+    ap.add_argument('--synth_ratio', default=None, help='배치 안 합성 샘플 비율, 기본 0 (= --set synth_ratio=...)')
     a = ap.parse_args(argv)
-    cfg = load_config(a.preset, a.set)
+    sets = a.set + ([f'synth_dir={a.synth_dir}'] if a.synth_dir is not None else []) + \
+        ([f'synth_ratio={a.synth_ratio}'] if a.synth_ratio is not None else [])
+    cfg = load_config(a.preset, sets)
     add_seld_path(cfg)
     print(f'실행 이름: {cfg["run_name"]} | 단계: {a.stage} | 결과 폴더: {cfg["run_dir"]}', flush=True)
     s = a.stage
@@ -52,6 +57,9 @@ def main(argv=None):
     elif s == 'prepare_pre':
         from nad.prerender import prepare_pre
         prepare_pre(cfg, all_train + ['val', 'test'])
+    elif s == 'prepare_eval':
+        from nad.prerender import prepare_pre
+        prepare_pre(cfg, ['val', 'test'])          # 1단계 즉석 변환 학습용: train 미리 렌더링 캐시(약 17GB) 없이 val/test 만
     elif s == 'check_feat':
         import numpy as np
         from nad.prerender import load_audio
