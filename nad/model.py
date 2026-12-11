@@ -195,6 +195,25 @@ class LocalCrossAttention(nn.Module):
         return a + self.drop(out)
 
 
+class ColumnPool(nn.Module):
+    """(E-1') 열 풀링. Q = 음향 토큰(프레임 t), K/V = 같은 프레임의 열 토큰 24개(열 방위각 임베딩 포함).
+    (E-1)과 달리 음향 토큰에 잔차로 더하지 않고, 결과를 out_dim 으로 줄여 (E-2) 입력에 [음향 ; 회전 ; 열] 로 이어 붙인다."""
+    def __init__(self, d, heads, out_dim, drop):
+        super().__init__()
+        self.ln_q, self.ln_kv = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.att = nn.MultiheadAttention(d, heads, dropout=drop, batch_first=True)
+        self.drop = nn.Dropout(drop)
+        self.out = nn.Linear(d, out_dim)
+        self.ln_out = nn.LayerNorm(out_dim)
+
+    def forward(self, a, v):                           # a: (B, T, d), v: (B, T, C, d)
+        B, T, C, d = v.shape
+        q = self.ln_q(a).reshape(B * T, 1, d)
+        kv = self.ln_kv(v).reshape(B * T, C, d)
+        o = self.att(q, kv, kv, need_weights=False)[0].reshape(B, T, d)
+        return self.ln_out(self.out(self.drop(o)))
+
+
 class NADModel(nn.Module):
     def __init__(self, cfg):
         super().__init__()
@@ -209,8 +228,13 @@ class NADModel(nn.Module):
         self.vis = VisualTokens(d)
         self.rot = RotationHead(self.rot_dim, drop=dr)
         self.lca = LocalCrossAttention(d, h, cfg['av_window'], dr)
+        # (E-1') 열 풀링 -> (E-2) 입력에 이어 붙임 (vis_cat=true 일 때만 만든다: 기존 체크포인트 형태 유지)
+        self.vis_cat = str(cfg.get('vis_cat')).strip().lower() in ('true', '1', 'yes')
+        self.vc_dim = int(cfg.get('vis_cat_dim') or 64) if self.vis_cat else 0
+        if self.vis_cat:
+            self.vpool = ColumnPool(d, int(cfg.get('vis_cat_heads') or 4), self.vc_dim, dr)
         # 시간 Conformer와 출력
-        self.fuse = nn.Linear(d + self.rot_dim, d)
+        self.fuse = nn.Linear(d + self.rot_dim + self.vc_dim, d)
         self.t_pe = PosEnc(d)
         self.t_drop = nn.Dropout(dr)
         self.temporal = nn.ModuleList([ConformerBlock(d, h, k, dr) for _ in range(cfg['temporal_layers'])])
@@ -256,11 +280,17 @@ class NADModel(nn.Module):
                 dpsi, rf = self.rot(zr)
             else:                                                              # 제거 실험: (D) 없음 -> 회전 특징 0, Δψ 없음
                 rf = a.new_zeros(B, T, self.rot_dim)
+            vc = None
+            if self.vis_cat:                                                   # 열 풀링 (음향 토큰은 바꾸지 않음). 영상을 지운 샘플은 0
+                vc = self.vpool(a, vt)
+                if vkeep is not None:
+                    vc = vc * vkeep.to(vc.dtype)[:, None, None]
             if self.use_lca:
                 a = self.lca(a, vt)
         else:
             rf = a.new_zeros(B, T, self.rot_dim)
-        x = self.fuse(torch.cat([a, rf], -1))
+            vc = a.new_zeros(B, T, self.vc_dim) if self.vis_cat else None
+        x = self.fuse(torch.cat([a, rf] + ([vc] if vc is not None else []), -1))
         x = self.t_drop(self.t_pe(x) if self.temporal_pe else x)
         for l in self.temporal:
             x = l(x)
@@ -268,7 +298,7 @@ class NADModel(nn.Module):
         return dict(out=out, dpsi=dpsi)
 
     def visual_modules(self):
-        return [self.vis, self.rot, self.lca]
+        return [self.vis, self.rot, self.lca] + ([self.vpool] if self.vis_cat else [])
 
     def set_visual_meta(self, meta):
         self.vis.vis_mean.copy_(torch.tensor(meta['vis_mean']))

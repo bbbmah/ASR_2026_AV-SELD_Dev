@@ -80,6 +80,22 @@
   snap 켜기/끄기와 영상 0 추론은 학습이 필요 없어 N2w 진단(15-2)에 맡긴다. 로컬에서 스위치마다 출력 또는 손실 항이 바뀌는 것을 확인.
 - `nad_run.py prepare_eval` = prepare_pre 의 val/test 만. 1단계 즉석 변환 학습은 train 미리 렌더링 캐시(약 17GB)를 쓰지 않는다.
 
+## 최종 모델 후보 (2026-12-10) — `colab_nad.ipynb` 16절, 분석 `RESULT_05.md` 5~7절
+- 2단계 후보 3개(모두 2단계 전체 모델 `nad_N2w-a5_S01_s1_v2` 설정에서 표의 값만 다름, 16-1 이 학습 전에 확인):
+  `v2-fin1` = `use_lca=false, on_soft=false` / `v2-fin2` = fin1 + `loss_rot=false` / `v2-fin3` = fin1 + `init_from=nad_N1w-a5_otf_s1_syn0.25_v2-noE2`((E-2) 는 2단계에서 새로, temporal_layers 4).
+- 16-1 은 `v2-hardon` 평가·채점만 다시 한다(학습 안 함). 16-2 는 2단계 전체·제거 7개·후보 3개를 val F_ext(best) 로 줄 세워 1등을 최종 모델로 하고, 후보면 N2w 진단(`diag/W1_N2w-a5_<꼬리표>/`).
+- 전제: 15번 준비 칸(STAGE2 켬), 15번 설정 칸, 15-2 를 먼저 실행(변수 `n2kw`, `sets2`, `c2`, `S2_RUN`, `OLD_N2` 는 15-2 칸에서 정의. 제거 실험 7개는 16-2 가 실행 이름 `S2_RUN-<꼬리표>` 로 직접 읽는다).
+
+- 결과(2026-12-11, `RESULT_06.md`): val 1등 fin1(47.61) → 규칙상 최종. 단 test F_ext 28.78 로 전체 모델(31.40)보다 낮음. 2단계 11개 실행의 val–test 순위 상관 −0.35~−0.55. 최종 모델 판단은 사용자가 함(보류). fin3 = test 최고. 최종 모델에서는 `use_lca=false` 라 (C) 열 토큰·열 방위각도 출력에 안 쓰임 → 영상은 (D) 회전 특징으로만 들어감.
+
+## fin4 = fin3 + 열 풀링 (2026-12-11) — `colab_nad.ipynb` 17절
+- 새 스위치 `vis_cat`(비우면 없음, true 면 켬), `vis_cat_dim`(비우면 64), `vis_cat_heads`(비우면 4). 켰을 때만 `vpool`(ColumnPool) 모듈을 만들어 기존 체크포인트 형태는 그대로(fin3, v2, noE2 strict 로드 확인).
+- ColumnPool: Q=음향 토큰 t, K/V=같은 프레임 열 토큰 24개(열 방위각 포함) → 선형 64 → LayerNorm. 영상 지운 샘플·영상 없음은 0. (E-2) 입력 [음향 256 ; 회전 32 ; 열 64] → fuse 352→256.
+- `load_init`: 1단계 fuse.weight(256×288)를 앞 288칸에 넣고 새 64칸은 0 → 학습 시작 출력이 fin3 시작과 같음(로컬 확인). `VISUAL_PREFIX` 에 `vpool.` 추가.
+- 실행: `nad_N2w-a5_S01_s1_v2-fin4` = fin3 설정 + `vis_cat=true`. 파라미터 +0.30 M(vpool 0.28 + fuse 0.02).
+- 결과(RESULT_06 8절): val 12개 중 최저(best 39.51, 평균 36.48), test F_ext 32.77 / 33.36(fin3과 같은 수준), DOAE_ext 31.9°·OSA 81.4 는 fin3보다 나으나 종·노크·박수에 몰림. 쌍 기준 앞/뒤 69.9%로 앞쪽 쏠림(fin1과 같음). 영상 0 → test F_ext −10.9.
+- fin3 진단(RESULT_06 8절): 쌍 기준 앞/뒤 75.9%·onscreen F1 70.2 로 네 모델(v2, fin1, fin3, fin4) 중 최고, 앞쪽 쏠림 없음. 클래스 평균 OSA 74.9·DOAE_ext 37.6° 가 나쁜 것은 박수·종·노크 탓. 영상 0 → −6.4 로 영상 의존 가장 적음. fin1 쏠림의 '(D) 통로' 해석은 틀림(fin3 은 2단계 설정 같은데 쏠림 없음).
+
 ## 사전학습 가중치 (출처)
 - LAION-CLAP: `laion/clap-htsat-unfused` (HuggingFace)
 - OWL-ViT: `google/owlvit-base-patch32` (HuggingFace)

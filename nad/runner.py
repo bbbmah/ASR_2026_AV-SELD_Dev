@@ -23,7 +23,7 @@ from .loss import make_loss
 from .postproc import decode_clip, write_clip
 
 PP_KEYS = ('act_thresh', 'onscreen_tau', 'snap_enable', 'snap_score', 'snap_window_deg', 'merge_deg')
-VISUAL_PREFIX = ('vis.', 'rot.', 'lca.')
+VISUAL_PREFIX = ('vis.', 'rot.', 'lca.', 'vpool.')
 
 
 class Logger:
@@ -178,6 +178,11 @@ def load_init(model, cfg, dev, log):
     p = os.path.join(cfg['out_root'], cfg['init_from'], 'best_model.pth')
     sd = torch.load(p, map_location=dev, weights_only=False)['model']
     sd = {k: v for k, v in sd.items() if not k.startswith(VISUAL_PREFIX)}
+    w = sd.get('fuse.weight'); cur = model.fuse.weight
+    if w is not None and w.shape != cur.shape and w.shape[0] == cur.shape[0] and w.shape[1] < cur.shape[1]:
+        # vis_cat: (E-2) 입력이 [음향 ; 회전 ; 열] 로 넓어짐. 1단계 열은 그대로, 새 열 입력 자리는 0 (처음에는 1단계와 같은 출력)
+        nw = torch.zeros_like(cur); nw[:, :w.shape[1]] = w.to(cur.dtype); sd['fuse.weight'] = nw
+        log(f'fuse.weight {tuple(w.shape)} -> {tuple(cur.shape)}: 새 입력 {cur.shape[1] - w.shape[1]}칸은 0 으로 시작')
     missing, unexpected = model.load_state_dict(sd, strict=False)
     model.feat.has_stats = True
     log(f'1단계 가중치 불러옴: {p}  (새로 시작하는 영상 모듈 파라미터 {len(missing)}개)')
